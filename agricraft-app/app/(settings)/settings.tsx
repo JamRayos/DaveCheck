@@ -3,10 +3,19 @@ import { useState } from 'react';
 import { Image, ScrollView, Switch, Text, TouchableOpacity, View } from "react-native";
 import { Dropdown } from "react-native-element-dropdown";
 import { settingStyles } from '@/assets/styles/settingsStyles';
+import { useTheme } from "@/components/ThemeContent";
 
 export default function Settings() {
+    const { fontScale, setFontScale, highContrast, toggleContrast } = useTheme();
     const [isEnabled, setIsEnabled] = useState(false);
     const [value, setValue] = useState(null);
+
+    const textScaleOptions = [
+        { label: 'Default', value: '100' },
+        { label: 'Small', value: '125' },
+        { label: 'Medium', value: '150' },
+        { label: 'Large', value: '175' },
+    ];
 
     return (
         <ScrollView>
@@ -42,46 +51,6 @@ export default function Settings() {
                                 <Image source = {(require('../../assets/images/buttonArrow.png'))}
                                        style = {settingStyles.buttonArrow}/>
                             </TouchableOpacity>
-                        </View>
-                    </View>
-                </View>
-
-                <Text style = {settingStyles.categoryLabel}>Display</Text>
-                <View style = {settingStyles.yellowCard}>
-                    <View style = {settingStyles.beigeCard}>
-                        <View style = {settingStyles.container}>
-                            <Text style = {settingStyles.optionLabel}>Text Size</Text>
-                            <Dropdown
-                                style={settingStyles.dropdown}
-                                data={[
-                                    { label: 'default', value: '100' },
-                                    { label: 'small', value: '125' },
-                                    { label: 'medium', value: '150' },
-                                    { label: 'Large', value: '175' },
-                                    { label: 'XL', value: '200'},
-                                ]}
-                                placeholder='select'
-                                labelField="label"
-                                valueField="value"
-                                value={value}
-                                onChange={(item) => setValue(item.value)}
-                            />
-                        </View>
-                    </View>
-                </View>
-
-                <View style = {settingStyles.yellowCard}>
-                    <View style = {settingStyles.beigeCard}>
-                        <View style = {settingStyles.container}>
-                            <Text style = {settingStyles.optionLabel}>High Contrast UI</Text>
-                            <Switch
-                                style={settingStyles.switchStyle}
-                                trackColor={{ false: '#767577', true: '#91CAFF' }}
-                                thumbColor={isEnabled ? '#ffe959ff' : '#f4f3f4'}
-                                ios_backgroundColor="#3e3e3e"
-                                onValueChange={() => setIsEnabled(previousState => !previousState)}
-                                value={isEnabled}
-                            />
                         </View>
                     </View>
                 </View>

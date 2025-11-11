@@ -1,11 +1,14 @@
 import { Stack } from "expo-router";
 import SafeScreen from "../components/SafeScreen";
+import {ThemeProvider} from "@/components/ThemeContent";
 
 export default function RootLayout() {
     return (
-        <SafeScreen>
-            <Stack screenOptions={{ headerShown: false }}
-            />
-        </SafeScreen>
+        <ThemeProvider>
+            <SafeScreen>
+                <Stack screenOptions={{ headerShown: false }}
+                />
+            </SafeScreen>
+        </ThemeProvider>
     )
 }

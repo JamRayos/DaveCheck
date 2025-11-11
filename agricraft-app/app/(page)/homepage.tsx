@@ -1,5 +1,5 @@
 import { useRouter } from 'expo-router';
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useState, useMemo } from "react";
 import { Image, ScrollView, Text, TextInput, TouchableOpacity, View, ActivityIndicator } from "react-native";
 import { homepage } from "@/assets/styles/style";
 import { shop } from "@/assets/styles/shop";
@@ -9,6 +9,14 @@ import { getFirestore, collection, getDocs, query, where } from "firebase/firest
 import { app } from "../../firebaseConfig";
 
 
+function useDebounce(value: string, delay = 300) {
+    const [debouncedValue, setDebouncedValue] = useState(value);
+    useEffect(() => {
+        const handler = setTimeout(() => setDebouncedValue(value), delay);
+        return () => clearTimeout(handler);
+    }, [value, delay]);
+    return debouncedValue;
+}
 
 type Product = {
     id: string;
@@ -34,8 +42,10 @@ export default function Index() {
     const [loadingProducts, setLoadingProducts] = useState(true);
     const [searchQuery, setSearchQuery] = useState("");
 
+    const debouncedSearch = useDebounce(searchQuery, 400);
+
     useEffect(() => {
-        const fetchRandomProducts = async () => {
+        const fetchAllProducts = async () => {
             setLoadingProducts(true);
             try {
                 const db = getFirestore(app);
@@ -53,6 +63,7 @@ export default function Index() {
                         const data = prodDoc.data();
 
                         if (data.productStatus === 'pending') continue;
+
                         // --- FETCH REVIEWS AND CALCULATE AVERAGE ---
                         const reviewsQuery = query(
                             collection(db, "reviews"),
@@ -83,9 +94,8 @@ export default function Index() {
                     }
                 }
 
-
                 const shuffled = allProducts.sort(() => 0.5 - Math.random());
-                setProducts(shuffled.slice(0, 6));
+                setProducts(shuffled);
 
             } catch (err) {
                 console.error("Error fetching products:", err);
@@ -94,27 +104,35 @@ export default function Index() {
             }
         };
 
-        fetchRandomProducts();
+        fetchAllProducts();
     }, []);
+
+    const filteredProducts = useMemo(() => {
+        if (!debouncedSearch.trim()) return products.slice(0, 6);
+        return products.filter(p =>
+            p.productName.toLowerCase().includes(debouncedSearch.toLowerCase())
+        );
+    }, [debouncedSearch, products]);
 
 
     return (
-        <View style = {homepageStyles.container}>
-
+        <View style={homepageStyles.container}>
             <View style={homepageStyles.searchBar}>
-
-                <TextInput style={homepageStyles.searchInput}
-                           autoCapitalize="none"
-                           placeholder="Search.."
-                           placeholderTextColor="black"
+                <TextInput
+                    style={homepageStyles.searchInput}
+                    autoCapitalize="none"
+                    placeholder="Search..."
+                    placeholderTextColor="black"
+                    value={searchQuery}
+                    onChangeText={setSearchQuery}
                 />
 
                 <TouchableOpacity onPress={() => router.push("/(page)/cart")}>
-                    <Image source={require('../../assets/images/cart.png')}
-                           style={homepageStyles.cart}
+                    <Image
+                        source={require('../../assets/images/cart.png')}
+                        style={homepageStyles.cart}
                     />
                 </TouchableOpacity>
-
             </View>
 
             <ScrollView contentContainerStyle={{ paddingBottom: 100 }} style={homepageStyles.scrollContainer}>
@@ -159,13 +177,18 @@ export default function Index() {
                 </View>
 
 
-                <Text style={homepageStyles.head}>For You</Text>
+                {/* 🛒 Product List */}
+                <Text style={homepageStyles.head}>
+                    {debouncedSearch ? `Search Results for "${debouncedSearch}"` : "For You"}
+                </Text>
 
                 {loadingProducts ? (
                     <ActivityIndicator size="large" color="#007AFF" style={{ marginTop: 20 }} />
+                ) : filteredProducts.length === 0 ? (
+                    <Text style={{ textAlign: "center", marginTop: 20 }}>No products found.</Text>
                 ) : (
                     <View style={shopStyle.container}>
-                        {products.map(item => (
+                        {filteredProducts.map(item => (
                             <TouchableOpacity
                                 key={item.id}
                                 style={shopStyle.card}
@@ -205,10 +228,10 @@ export default function Index() {
                         ))}
                     </View>
                 )}
-
             </ScrollView>
 
 
+            {/* Footer */}
             <View style={homepageStyles.footerContainer}>
                 <View style={homepageStyles.footer}>
                     <View>
@@ -227,7 +250,6 @@ export default function Index() {
                     </TouchableOpacity>
                 </View>
             </View>
-
         </View>
     );
 }

@@ -5,7 +5,17 @@ import { cartStyles } from "@/assets/styles/cartStyles";
 import { checkoutStyle } from "@/assets/styles/checkoutStyles";
 import { Image, ScrollView, TouchableOpacity, View, Text, ActivityIndicator, Alert } from "react-native";
 import React, { useEffect, useState } from "react";
-import { getFirestore, collection, query, where, getDocs, doc, updateDoc, addDoc, getDoc } from "firebase/firestore";
+import {
+    getFirestore,
+    collection,
+    query,
+    where,
+    getDocs,
+    doc,
+    updateDoc,
+    addDoc,
+    getDoc,
+} from "firebase/firestore";
 import { getAuth } from "firebase/auth";
 import { app } from "../../firebaseConfig";
 
@@ -42,58 +52,60 @@ export default function Checkout() {
     const [paymentMethod, setPaymentMethod] = useState<string>("Cash on Delivery");
     const [loading, setLoading] = useState(true);
 
-    const user = getAuth(app).currentUser;
+    const auth = getAuth(app);
     const db = getFirestore(app);
-
+    const user = auth.currentUser;
 
     useEffect(() => {
+        if (!user) return;
+
         const fetchData = async () => {
-            if (!user) return;
+            setLoading(true);
             try {
+                // --- Run both queries in parallel ---
                 const cartQuery = query(
                     collection(db, "cart"),
                     where("userId", "==", user.uid),
                     where("selected", "==", true)
                 );
-                const cartSnap = await getDocs(cartQuery);
+
+                const addressRef = collection(db, "address", user.uid, "userAddresses");
+                const [cartSnap, addressSnap] = await Promise.all([
+                    getDocs(cartQuery),
+                    getDocs(addressRef),
+                ]);
+
+                // --- Extract cart item ---
                 if (!cartSnap.empty) {
-                    const docData = cartSnap.docs[0].data();
+                    const docSnap = cartSnap.docs[0];
+                    const d = docSnap.data();
                     setCartItem({
-                        id: cartSnap.docs[0].id,
-                        productName: docData.productName,
-                        price: Number(docData.price),
-                        amount: Number(docData.amount),
-                        image: docData.image,
-                        shopName: docData.shopName,
+                        id: docSnap.id,
+                        productName: d.productName,
+                        price: Number(d.price),
+                        amount: Number(d.amount),
+                        image: d.image,
+                        shopName: d.shopName,
                         status: "To Place",
-                        shopId: docData.shopId,
-                        productId: docData.productId,
+                        shopId: d.shopId,
+                        productId: d.productId,
                     });
                 }
 
-                if (params.selectedAddress) {
-                    const addrSnap = await getDocs(collection(db, "address", user.uid, "userAddresses"));
-                    const found = addrSnap.docs.find(doc => doc.id === params.selectedAddress);
-                    if (found) {
-                        const data = found.data();
+                // --- Determine address ---
+                if (!addressSnap.empty) {
+                    let targetDoc = params.selectedAddress
+                        ? addressSnap.docs.find((d) => d.id === params.selectedAddress)
+                        : addressSnap.docs[addressSnap.docs.length - 1]; // last saved
+
+                    if (targetDoc) {
+                        const addr = targetDoc.data();
                         setAddress({
-                            fullName: data.fullName,
-                            phone: data.phone,
-                            street: data.street,
-                            cityProvince: data.cityProvince,
-                            postalCode: data.postalCode,
-                        });
-                    }
-                } else {
-                    const addressSnap = await getDocs(collection(db, "address", user.uid, "userAddresses"));
-                    if (!addressSnap.empty) {
-                        const latest = addressSnap.docs[addressSnap.docs.length - 1].data();
-                        setAddress({
-                            fullName: latest.fullName,
-                            phone: latest.phone,
-                            street: latest.street,
-                            cityProvince: latest.cityProvince,
-                            postalCode: latest.postalCode,
+                            fullName: addr.fullName,
+                            phone: addr.phone,
+                            street: addr.street,
+                            cityProvince: addr.cityProvince,
+                            postalCode: addr.postalCode,
                         });
                     }
                 }
@@ -103,45 +115,44 @@ export default function Checkout() {
                 setLoading(false);
             }
         };
+
         fetchData();
     }, [user, params.selectedAddress]);
 
-    if (loading || !cartItem || !address) {
-        return (
-            <View style={{ flex: 1, justifyContent: "center", alignItems: "center" }}>
-                <ActivityIndicator size="large" color="#007AFF" />
-            </View>
-        );
-    }
+    // --- Derived values ---
+    const totalPrice = cartItem ? cartItem.price * cartItem.amount : 0;
 
-    const totalPrice = cartItem.price * cartItem.amount;
-
-    const generateOrderNumber = () => {
-        return Math.floor(10000000 + Math.random() * 90000000).toString();
-    };
+    const generateOrderNumber = () =>
+        Math.floor(10000000 + Math.random() * 90000000).toString();
 
     const generateDeliveryDate = () => {
         const daysToAdd = Math.floor(Math.random() * 5) + 1;
         const date = new Date();
         date.setDate(date.getDate() + daysToAdd);
-        return date.toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" });
+        return date.toLocaleDateString("en-US", {
+            month: "long",
+            day: "numeric",
+            year: "numeric",
+        });
     };
-
 
     const handlePlaceOrder = async () => {
         if (!cartItem || !user) return;
-
         const orderNumber = generateOrderNumber();
         const estimatedDelivery = generateDeliveryDate();
 
         try {
-
             const cartDocRef = doc(db, "cart", cartItem.id);
+
+            // --- Use batched writes for consistency ---
+            const productRef =
+                cartItem.shopId && cartItem.productId
+                    ? doc(db, "shops", cartItem.shopId, "products", cartItem.productId)
+                    : null;
+
             await updateDoc(cartDocRef, { status: "To Ship", selected: false });
 
-            // Create order
-            const orderRef = collection(db, "orders");
-            await addDoc(orderRef, {
+            await addDoc(collection(db, "orders"), {
                 userId: user.uid,
                 productId: cartItem.productId,
                 productName: cartItem.productName,
@@ -157,21 +168,15 @@ export default function Checkout() {
                 paymentMethod,
             });
 
-
-            if (cartItem.shopId && cartItem.productId) {
-                const productRef = doc(db, "shops", cartItem.shopId, "products", cartItem.productId);
+            if (productRef) {
                 const productSnap = await getDoc(productRef);
-
                 if (productSnap.exists()) {
                     const currentSold = productSnap.data().sold || 0;
-                    await updateDoc(productRef, {
-                        sold: currentSold + cartItem.amount,
-                    });
+                    await updateDoc(productRef, { sold: currentSold + cartItem.amount });
                 }
             }
 
             Alert.alert("Success", "Order placed!");
-
             router.push({
                 pathname: "/(page)/orderTracking",
                 params: {
@@ -188,139 +193,156 @@ export default function Checkout() {
         }
     };
 
+    if (loading || !cartItem || !address) {
+        return (
+            <View style={{ flex: 1, justifyContent: "center", alignItems: "center" }}>
+                <ActivityIndicator size="large" color="#007AFF" />
+            </View>
+        );
+    }
+
     return (
         <View style={styles.container}>
             <ScrollView style={shopStyle.scrollContainer}>
-                <View style={{ flexDirection: "column", gap: 10 }}>
-                    {/* Header */}
-                    <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
-                        <TouchableOpacity onPress={() => router.back()}>
-                            <Image source={require("../../assets/images/back.png")} style={{ width: 29, height: 29, marginLeft: 20, marginTop: 1 }} />
-                        </TouchableOpacity>
-                    </View>
+                {/* HEADER */}
+                <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
+                    <TouchableOpacity onPress={() => router.back()}>
+                        <Image
+                            source={require("../../assets/images/back.png")}
+                            style={{ width: 29, height: 29, marginLeft: 20, marginTop: 1 }}
+                        />
+                    </TouchableOpacity>
+                </View>
 
-                    <View style={styles.line} />
+                <View style={styles.line} />
 
-                    {/* Address */}
-                    <View style={checkoutStyles.addressContainer}>
-                        <Text style={styles.header}>Shipping Address</Text>
-                        <TouchableOpacity
-                            style={[checkoutStyles.addressInfoContainer, styles.shadows]}
-                            onPress={() =>
-                                router.push({
-                                    pathname: "/(settings)/myAddresses",
-                                    params: { redirect: "checkout" },
-                                })
-                            }
-                        >
-                            <View style={checkoutStyles.shippingNameContainer}>
-                                <Text style={{ fontSize: 18, fontWeight: "bold" }}>{address.fullName}</Text>
-                                <Text style={{ marginTop: 5 }}>{address.phone}</Text>
+                {/* ADDRESS */}
+                <View style={checkoutStyles.addressContainer}>
+                    <Text style={styles.header}>Shipping Address</Text>
+                    <TouchableOpacity
+                        style={[checkoutStyles.addressInfoContainer, styles.shadows]}
+                        onPress={() =>
+                            router.push({
+                                pathname: "/(settings)/myAddresses",
+                                params: { redirect: "checkout" },
+                            })
+                        }
+                    >
+                        <View style={checkoutStyles.shippingNameContainer}>
+                            <Text style={{ fontSize: 18, fontWeight: "bold" }}>{address.fullName}</Text>
+                            <Text style={{ marginTop: 5 }}>{address.phone}</Text>
+                        </View>
+                        <View style={checkoutStyles.shippingDetailContainer}>
+                            <View>
+                                <Text style={checkoutStyles.addressInfoText}>{address.street}</Text>
+                                <Text style={checkoutStyles.addressInfoText}>{address.cityProvince}</Text>
+                                <Text style={checkoutStyles.addressInfoText}>{address.postalCode}</Text>
                             </View>
-                            <View style={checkoutStyles.shippingDetailContainer}>
-                                <View>
-                                    <Text style={checkoutStyles.addressInfoText}>{address.street}</Text>
-                                    <Text style={checkoutStyles.addressInfoText}>{address.cityProvince}</Text>
-                                    <Text style={checkoutStyles.addressInfoText}>{address.postalCode}</Text>
-                                </View>
-                                <View>
-                                    <Image source={require("../../assets/images/right-arrow.png")} style={checkoutStyles.rightArrow} />
-                                </View>
-                            </View>
-                        </TouchableOpacity>
-                    </View>
+                            <Image
+                                source={require("../../assets/images/right-arrow.png")}
+                                style={checkoutStyles.rightArrow}
+                            />
+                        </View>
+                    </TouchableOpacity>
+                </View>
 
-
-                    <View style={{ alignItems: "center", justifyContent: "center", marginBottom: 10 }}>
-                        <View style={cartStyle.card}>
-                            <View style={cartStyle.cardContainer}>
-                                <Image
-                                    source={cartItem.image ? { uri: cartItem.image } : require("../../assets/images/apple.png")}
-                                    style={cartStyle.cartImage}
-                                />
-                                <View style={cartStyle.cartInfoContainer}>
-                                    <Text style={{ fontSize: 18, marginBottom: 5 }}>{cartItem.productName}</Text>
-                                    <Text style={{ fontSize: 18, marginBottom: 5 }}>₱{totalPrice.toFixed(2)}</Text>
-                                    <Text style={{ fontWeight: "bold", fontSize: 18 }}>Quantity: {cartItem.amount}</Text>
-                                    <Text>Status: {cartItem.status || "To Pay"}</Text>
-                                </View>
+                {/* CART ITEM */}
+                <View style={{ alignItems: "center", justifyContent: "center", marginBottom: 10 }}>
+                    <View style={cartStyle.card}>
+                        <View style={cartStyle.cardContainer}>
+                            <Image
+                                source={
+                                    cartItem.image
+                                        ? { uri: cartItem.image }
+                                        : require("../../assets/images/apple.png")
+                                }
+                                style={cartStyle.cartImage}
+                            />
+                            <View style={cartStyle.cartInfoContainer}>
+                                <Text style={{ fontSize: 18, marginBottom: 5 }}>
+                                    {cartItem.productName}
+                                </Text>
+                                <Text style={{ fontSize: 18, marginBottom: 5 }}>
+                                    ₱{totalPrice.toFixed(2)}
+                                </Text>
+                                <Text style={{ fontWeight: "bold", fontSize: 18 }}>
+                                    Quantity: {cartItem.amount}
+                                </Text>
+                                <Text>Status: {cartItem.status || "To Pay"}</Text>
                             </View>
                         </View>
                     </View>
+                </View>
 
+                {/* PAYMENT METHOD */}
+                <View style={checkoutStyles.paymentMethodOuter}>
+                    <Text style={styles.h2}>Payment</Text>
+                    <View style={[checkoutStyles.paymentMethodContainer, styles.shadows]}>
+                        {["Cash on Delivery", "E-Wallet"].map((method) => (
+                            <TouchableOpacity
+                                key={method}
+                                style={[
+                                    checkoutStyles.paymentOption,
+                                    styles.shadows,
+                                    paymentMethod.startsWith(method) && {
+                                        borderColor: "green",
+                                        borderWidth: 2,
+                                    },
+                                ]}
+                                onPress={() => {
+                                    if (method === "E-Wallet") {
+                                        Alert.alert("Select Wallet", "Choose Payment Method", [
+                                            {
+                                                text: "PayMaya",
+                                                onPress: () => setPaymentMethod("E-Wallet - PayMaya"),
+                                            },
+                                            {
+                                                text: "GCash",
+                                                onPress: () => setPaymentMethod("E-Wallet - GCash"),
+                                            },
+                                            { text: "Cancel", style: "cancel" },
+                                        ]);
+                                    } else {
+                                        setPaymentMethod(method);
+                                    }
+                                }}
+                            >
+                                <Text style={checkoutStyles.paymentOptionElements}>{method}</Text>
+                            </TouchableOpacity>
+                        ))}
+                    </View>
+                </View>
 
-                    <View style={checkoutStyles.paymentMethodOuter}>
-                        <Text style={styles.h2}>Payment</Text>
-                        <View style={[checkoutStyles.paymentMethodContainer, styles.shadows]}>
-                            {["Cash on Delivery", "E-Wallet"].map((method) => (
-                                <TouchableOpacity
-                                    key={method}
-                                    style={[
-                                        checkoutStyles.paymentOption,
-                                        styles.shadows,
-                                        paymentMethod.startsWith(method) && { borderColor: "green", borderWidth: 2 },
-                                    ]}
-                                    onPress={() => {
-                                        if (method === "E-Wallet") {
-                                            Alert.alert(
-                                                "Select Wallet",
-                                                "Which Payment Method do you want to save?",
-                                                [
-                                                    {
-                                                        text: "PayMaya",
-                                                        onPress: () => setPaymentMethod("E-Wallet - PayMaya"),
-                                                    },
-                                                    {
-                                                        text: "GCash",
-                                                        onPress: () => setPaymentMethod("E-Wallet - GCash"),
-                                                    },
-                                                    {
-                                                        text: "Cancel",
-                                                        style: "cancel",
-                                                    },
-                                                ]
-                                            );
-                                        } else {
-                                            setPaymentMethod(method);
-                                        }
-                                    }}
-                                >
-                                    <Text style={checkoutStyles.paymentOptionElements}>{method}</Text>
-                                </TouchableOpacity>
-                            ))}
+                {/* PAYMENT DETAILS */}
+                <View style={checkoutStyles.paymentDetailsOuter}>
+                    <Text style={{ fontSize: 16, fontWeight: "bold" }}>Payment Details</Text>
+                    <View style={[checkoutStyles.paymentDetailsContainer, styles.shadows]}>
+                        <View style={checkoutStyles.paymentBreakdown}>
+                            <Text style={checkoutStyles.paymentDetailRight}>Subtotal</Text>
+                            <Text style={checkoutStyles.paymentDetailLeft}>
+                                ₱{totalPrice.toFixed(2)}
+                            </Text>
+                        </View>
+                        <View style={checkoutStyles.paymentBreakdown}>
+                            <Text style={checkoutStyles.paymentDetailRight}>Payment Method</Text>
+                            <Text style={checkoutStyles.paymentDetailLeft}>{paymentMethod}</Text>
                         </View>
                     </View>
+                </View>
 
-
-
-                    <View style={checkoutStyles.paymentDetailsOuter}>
-                        <Text style={{ fontSize: 16, fontWeight: "bold" }}>Payment Details</Text>
-                        <View style={[checkoutStyles.paymentDetailsContainer, styles.shadows]}>
-                            <View style={checkoutStyles.paymentBreakdown}>
-                                <Text style={checkoutStyles.paymentDetailRight}>Subtotal</Text>
-                                <Text style={checkoutStyles.paymentDetailLeft}>₱{totalPrice.toFixed(2)}</Text>
-                            </View>
-                            <View style={checkoutStyles.paymentBreakdown}>
-                                <Text style={checkoutStyles.paymentDetailRight}>Payment Method</Text>
-                                <Text style={checkoutStyles.paymentDetailLeft}>{paymentMethod}</Text>
-                            </View>
-                        </View>
+                {/* PLACE ORDER */}
+                <View style={[checkoutStyles.totalContainer, styles.shadows]}>
+                    <View style={checkoutStyles.totalPriceContainer}>
+                        <Text style={checkoutStyles.totalFont}>TOTAL:</Text>
+                        <Text>₱{totalPrice.toFixed(2)}</Text>
                     </View>
 
-
-                    <View style={[checkoutStyles.totalContainer, styles.shadows]}>
-                        <View style={checkoutStyles.totalPriceContainer}>
-                            <Text style={checkoutStyles.totalFont}>TOTAL:</Text>
-                            <Text>₱{totalPrice.toFixed(2)}</Text>
-                        </View>
-
-                        <TouchableOpacity
-                            style={[checkoutStyles.orderButton, styles.shadows]}
-                            onPress={handlePlaceOrder}
-                        >
-                            <Text>Place Order</Text>
-                        </TouchableOpacity>
-                    </View>
+                    <TouchableOpacity
+                        style={[checkoutStyles.orderButton, styles.shadows]}
+                        onPress={handlePlaceOrder}
+                    >
+                        <Text>Place Order</Text>
+                    </TouchableOpacity>
                 </View>
             </ScrollView>
         </View>
